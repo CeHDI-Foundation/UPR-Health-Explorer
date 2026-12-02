@@ -472,18 +472,18 @@ MMR <- gho_api$path("MDG_0000000026")$retrieve()$value |> tibble() |>
   )
 
 ### Antenatal care ####
-anc4 <- gho_api$path("anc4")$retrieve()$value |> tibble() |> 
+anc4 <- gho_api$path("anc4")$retrieve()$value |> tibble() |>
   mutate(
     COUNTRY = case_when(SpatialDimType == "COUNTRY" ~ SpatialDim),
     REGION = case_when(SpatialDimType %in% c("REGION", "GLOBAL")~SpatialDim)
-  ) |> 
-  left_join(gho_indicators) |> 
-  left_join(country_codes) |> 
-  left_join(region_codes) |> 
-  rename(YEAR = TimeDim) |> 
-  # group_by(SpatialDim) |> 
-  # slice_max(order_by = as.numeric(YEAR), n=1) |> 
-  # ungroup() |> 
+  ) |>
+  left_join(gho_indicators) |>
+  left_join(country_codes) |>
+  left_join(region_codes) |>
+  rename(YEAR = TimeDim) |>
+  # group_by(SpatialDim) |>
+  # slice_max(order_by = as.numeric(YEAR), n=1) |>
+  # ungroup() |>
   mutate(
     # NumericValue = as.numeric(NumericValue),
     across(c(NumericValue:High), ~ as.numeric(.x)),
@@ -491,53 +491,53 @@ anc4 <- gho_api$path("anc4")$retrieve()$value |> tibble() |>
   )
 
 ### Health check after delivery ####
-postnatal_care <- gho_api$path("UNICEF_PNCMOTHER")$retrieve()$value |> tibble() |> 
+postnatal_care <- gho_api$path("UNICEF_PNCMOTHER")$retrieve()$value |> tibble() |>
   mutate(
     COUNTRY = case_when(SpatialDimType == "COUNTRY" ~ SpatialDim),
     REGION = case_when(SpatialDimType %in% c("REGION", "GLOBAL")~SpatialDim)
-  ) |> 
-  left_join(gho_indicators) |> 
-  left_join(country_codes) |> 
-  left_join(region_codes) |> 
-  rename(YEAR = TimeDim) |> 
-  group_by(SpatialDim) |> 
-  slice_max(order_by = as.numeric(YEAR), n=1) |> 
+  ) |>
+  left_join(gho_indicators) |>
+  left_join(country_codes) |>
+  left_join(region_codes) |>
+  rename(YEAR = TimeDim) |>
+  group_by(SpatialDim) |>
+  slice_max(order_by = as.numeric(YEAR), n=1) |>
   mutate(
     # NumericValue = as.numeric(NumericValue),
     across(c(NumericValue:High), ~ as.numeric(.x)),
     year = ymd(paste0(YEAR, "-01-01"))
   )
 
-postnatal_care_5 <- gho_api$path("pncall5")$retrieve()$value |> tibble() |> 
+postnatal_care_5 <- gho_api$path("pncall5")$retrieve()$value |> tibble() |>
   mutate(
     COUNTRY = case_when(SpatialDimType == "COUNTRY" ~ SpatialDim),
     REGION = case_when(SpatialDimType %in% c("REGION", "GLOBAL")~SpatialDim)
-  ) |> 
-  left_join(gho_indicators) |> 
-  left_join(country_codes) |> 
-  left_join(region_codes) |> 
-  rename(YEAR = TimeDim) |> 
+  ) |>
+  left_join(gho_indicators) |>
+  left_join(country_codes) |>
+  left_join(region_codes) |>
+  rename(YEAR = TimeDim) |>
   mutate(
     # NumericValue = as.numeric(NumericValue),
     across(c(NumericValue:High), ~ as.numeric(.x)),
     year = ymd(paste0(YEAR, "-01-01"))
-  ) |> 
+  ) |>
   filter(Dim1 == "SEX_FMLE")
 
-postnatal_care_3 <- gho_api$path("pncall3")$retrieve()$value |> tibble() |> 
+postnatal_care_3 <- gho_api$path("pncall3")$retrieve()$value |> tibble() |>
   mutate(
     COUNTRY = case_when(SpatialDimType == "COUNTRY" ~ SpatialDim),
     REGION = case_when(SpatialDimType %in% c("REGION", "GLOBAL")~SpatialDim)
-  ) |> 
-  left_join(gho_indicators) |> 
-  left_join(country_codes) |> 
-  left_join(region_codes) |> 
-  rename(YEAR = TimeDim) |> 
+  ) |>
+  left_join(gho_indicators) |>
+  left_join(country_codes) |>
+  left_join(region_codes) |>
+  rename(YEAR = TimeDim) |>
   mutate(
     # NumericValue = as.numeric(NumericValue),
     across(c(NumericValue:High), ~ as.numeric(.x)),
     year = ymd(paste0(YEAR, "-01-01"))
-  ) 
+  )
 
 # See: https://maternalhealthatlas.org/factsheets
 
@@ -576,17 +576,17 @@ HIV_death <- gho_api$path("HIV_0000000006")$retrieve()$value |> tibble() |>
 ### Family planning ####
 
 #### Fertility rate ####
-fertility_rate <- gho_api$path("tfr")$retrieve()$value |> tibble() |> 
+fertility_rate <- gho_api$path("tfr")$retrieve()$value |> tibble() |>
   mutate(
     COUNTRY = case_when(SpatialDimType == "COUNTRY" ~ SpatialDim),
     REGION = case_when(SpatialDimType %in% c("REGION", "GLOBAL")~SpatialDim),
     WORLDBANKINCOMEGROUP = case_when(SpatialDimType %in% c("WORLDBANKINCOMEGROUP", "GLOBAL")~SpatialDim)
-  ) |> 
-  left_join(gho_indicators) |> 
-  left_join(country_codes) |> 
-  left_join(region_codes) |> 
-  left_join(WB_income_codes) |> 
-  rename(YEAR = TimeDim) |> 
+  ) |>
+  left_join(gho_indicators) |>
+  left_join(country_codes) |>
+  left_join(region_codes) |>
+  left_join(WB_income_codes) |>
+  rename(YEAR = TimeDim) |>
   mutate(
     # NumericValue = as.numeric(NumericValue),
     across(c(NumericValue:High), ~ as.numeric(.x)),
@@ -633,11 +633,11 @@ contraceptive_prevalence <- gho_api$path("cpmowho")$retrieve()$value |>
   mutate(
     COUNTRY = case_when(SpatialDimType == "COUNTRY" ~ SpatialDim),
     REGION = case_when(SpatialDimType %in% c("REGION", "GLOBAL")~SpatialDim)
-  ) |> 
-  left_join(gho_indicators) |> 
-  left_join(country_codes) |> 
-  left_join(region_codes) |> 
-  rename(YEAR = TimeDim) |> 
+  ) |>
+  left_join(gho_indicators) |>
+  left_join(country_codes) |>
+  left_join(region_codes) |>
+  rename(YEAR = TimeDim) |>
   mutate(
     # NumericValue = as.numeric(NumericValue),
     across(c(NumericValue:High), ~ as.numeric(.x)),
@@ -830,6 +830,42 @@ DTP3_coverage <- gho_api$path("WHS4_100")$retrieve()$value |> tibble() |>
     year = ymd(paste0(YEAR, "-01-01"))
   )
 
+### Under-five mortality rate ####
+# Probability of dying by age 5 per 1000 live births (SDG 3.2.1). Dim1 = sex (use SEX_BTSX for both sexes)
+under5_mortality <- gho_api$path("MDG_0000000007")$retrieve()$value |> tibble() |>
+  mutate(
+    COUNTRY = case_when(SpatialDimType == "COUNTRY" ~ SpatialDim),
+    REGION = case_when(SpatialDimType %in% c("REGION", "GLOBAL")~SpatialDim),
+    WORLDBANKINCOMEGROUP = case_when(SpatialDimType %in% c("WORLDBANKINCOMEGROUP", "GLOBAL")~SpatialDim)
+  ) |>
+  left_join(gho_indicators) |>
+  left_join(country_codes) |>
+  left_join(region_codes) |>
+  left_join(WB_income_codes) |>
+  rename(YEAR = TimeDim) |>
+  mutate(
+    across(c(NumericValue:High), ~ as.numeric(.x)),
+    year = ymd(paste0(YEAR, "-01-01"))
+  )
+
+### Neonatal mortality rate ####
+# Deaths in the first 28 days per 1000 live births (SDG 3.2.2). Dim1 = sex where present (use SEX_BTSX)
+neonatal_mortality <- gho_api$path("WHOSIS_000003")$retrieve()$value |> tibble() |>
+  mutate(
+    COUNTRY = case_when(SpatialDimType == "COUNTRY" ~ SpatialDim),
+    REGION = case_when(SpatialDimType %in% c("REGION", "GLOBAL")~SpatialDim),
+    WORLDBANKINCOMEGROUP = case_when(SpatialDimType %in% c("WORLDBANKINCOMEGROUP", "GLOBAL")~SpatialDim)
+  ) |>
+  left_join(gho_indicators) |>
+  left_join(country_codes) |>
+  left_join(region_codes) |>
+  left_join(WB_income_codes) |>
+  rename(YEAR = TimeDim) |>
+  mutate(
+    across(c(NumericValue:High), ~ as.numeric(.x)),
+    year = ymd(paste0(YEAR, "-01-01"))
+  )
+
 # Alternative HPV program data ####
 ## Introduction of HPV vaccine ####
 # https://immunizationdata.who.int/global/wiise-detail-page/introduction-of-hpv-(human-papilloma-virus)-vaccine?ISO_3_CODE=&YEAR=
@@ -881,6 +917,24 @@ HPV_coverage_alt_wide <- HPV_coverage_alt |>
   pivot_wider(
     names_from = antigen_dose,
     values_from = coverage
+  )
+
+## DTP3 coverage - official national estimates ####
+# WHO Immunization Data portal (country reports via the WHO/UNICEF Joint Reporting Form):
+# https://immunizationdata.who.int/global/wiise-detail-page/diphtheria-tetanus-toxoid-and-pertussis-(dtp)-vaccination-coverage
+# Download the full dataset (all countries, all years) as Excel and save it as data/DTP_coverage.xlsx
+# Accessed on DD.MM.YYYY. JRF data are updated as countries report; WUENIC every mid-July.
+# COVERAGE_CATEGORY: ADMIN = doses administered / target population, OFFICIAL = national
+# authorities' own best estimate, WUENIC = WHO/UNICEF estimates (same series as DTP3_coverage above).
+DTP3_official <- read_xlsx(here("data", "DTP_coverage.xlsx"), sheet = 1) |> 
+  janitor::clean_names() |> 
+  filter(group == "COUNTRIES", antigen == "DTPCV3", coverage_category == "OFFICIAL") |> 
+  transmute(
+    COUNTRY = code, country_name = name,
+    YEAR = as.integer(year),
+    NumericValue = as.numeric(coverage),     # blank = country reported ND/NR or did not report
+    target_number, doses, coverage_category,
+    year = ymd(paste0(YEAR, "-01-01"))
   )
 
 # NMIRF status -------------------------------
