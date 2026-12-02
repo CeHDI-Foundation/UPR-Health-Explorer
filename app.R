@@ -222,6 +222,70 @@ leaflet_function <- function(data, pal_object, fill_outcome, hover_labels, legen
   map
 }
 
+# Latest value per country from a GHO-shaped table (COUNTRY, YEAR, NumericValue),
+# joined to the map geometry the same way as the other leaflet maps.
+latest_by_country_sf <- function(data, geo, selected) {
+  data |>
+    ungroup() |>
+    filter(!is.na(COUNTRY), !is.na(NumericValue)) |>
+    group_by(COUNTRY) |>
+    slice_max(order_by = YEAR, n = 1, with_ties = FALSE) |>
+    ungroup() |>
+    right_join(geo, by = join_by(COUNTRY == iso3)) |>
+    mutate(selected_sur = case_when(country == selected ~ TRUE, .default = FALSE)) |>
+    st_as_sf() |>
+    st_set_geometry("polygon")
+}
+
+# Selected State + its 5 nearest neighbours, matched on ISO3 (robust to naming
+# differences between sources), with the State's name from state_geo.
+neighbors_trend_data <- function(data, selected) {
+  names_tbl <- state_geo |> st_drop_geometry() |> distinct(country, iso3)
+  keep <- c(selected, nearest_neighbors_list[, selected][1:5])
+  data |>
+    ungroup() |>
+    filter(!is.na(NumericValue)) |>
+    inner_join(names_tbl, by = join_by(COUNTRY == iso3)) |>
+    filter(country %in% keep) |>
+    mutate(
+      selected_sur = factor(if_else(country == selected, selected, "Other"),
+                            levels = c(selected, "Other")),
+      country = fct_relevel(factor(country), selected)
+    )
+}
+
+# Same look as the "Trends vs. Neighbors" plots on the Maternal health pages.
+# series = optional column to draw several lines per panel (e.g. data source).
+build_neighbors_trend_plot <- function(dat, title, y_lab, num_cols = 3,
+                                       series = NULL, series_colours = NULL) {
+  if (is.null(series)) {
+    hline_data <- dat |> group_by(country) |> filter(YEAR == min(YEAR)) |> ungroup()
+    p <- ggplot(dat, aes(x = YEAR, y = NumericValue)) +
+      geom_line(lwd = 1.5, aes(color = selected_sur)) +
+      geom_point(aes(color = selected_sur), size = 2.5) +
+      geom_hline(data = hline_data, aes(yintercept = NumericValue), lty = 2) +
+      scale_color_manual(values = c("tomato3", "grey30")) +
+      guides(color = "none")
+  } else {
+    p <- ggplot(dat, aes(x = YEAR, y = NumericValue, color = .data[[series]])) +
+      geom_line(lwd = 1.2) +
+      geom_point(size = 2) +
+      scale_color_manual(values = series_colours) +
+      theme(legend.position = "bottom")
+  }
+  p +
+    labs(title = title, x = NULL, y = y_lab, color = NULL) +
+    scale_x_continuous(breaks = scales::breaks_pretty(3)) +
+    facet_wrap(. ~ country, ncol = num_cols) +
+    theme_bw() +
+    theme(
+      panel.grid.minor.y = element_blank(),
+      legend.position = "bottom",
+      legend.text = element_text(size = 12),
+      plot.title = ggtext::element_textbox_simple(margin = margin(t = 5, b = 10, unit = "pt"))
+    )
+}
+
 ## UPR helper functions ------------------------------------------
 # Shared logic for the "UPR recommendations" pages (By Region / By State).
 # Each behavior is defined once here and parameterized by the filtered dataset
@@ -923,11 +987,12 @@ bs_theme(
 )  
 
 # Pages whose main content depends on input$selected_SUR
+# (these are the nav_panel `value`s, not their titles)
 country_dependent_tabs <- c(
-  "By State", "Universal Health Coverage",
-  "Mortality Rate", "HPV Vaccination", "Cervical Cancer Screening",
-  "Maternal Mortality", "Skilled birth attendance", "Abortion",
-  "Family planning", "Legal framework"
+  "upr_state", "uhc",
+  "mmr", "sba", "abortion",
+  "fp", "legal",
+  "child_mortality", "immunization"
 )
 
 # Switch to page_navbar for a top navigation bar
@@ -1036,12 +1101,19 @@ ui <- page_navbar(
     border-bottom-color: #ec5557 !important;
     box-shadow: inset 0 -2px 0 #ec5557 !important;
   }
+
+  /* Keep the navbar and its dropdown menus above the maps: Leaflet's zoom
+     buttons use z-index 1000, the same as Bootstrap's dropdowns, so they
+     showed through the open menu. */
+  .navbar { position: relative; z-index: 1100; }
+  .navbar .dropdown-menu { z-index: 1101; }
 ")),
     
     tags$script(HTML("
   document.addEventListener('click', function(e) {
     var target = e.target.closest('.navbar-collapse .nav-link, .navbar-collapse .dropdown-item');
-    if (!target) return;
+    // Opening a dropdown (e.g. 'Mother & child health') must keep the menu open
+    if (!target || target.classList.contains('dropdown-toggle')) return;
     var navbarCollapse = document.querySelector('.navbar-collapse.show');
     if (navbarCollapse && window.bootstrap) {
       var bsCollapse = bootstrap.Collapse.getOrCreateInstance(navbarCollapse);
@@ -1057,14 +1129,29 @@ ui <- page_navbar(
     hero.style.marginLeft = '';
     hero.style.marginRight = '';
     hero.style.width = '';
+    hero.style.marginTop = '';
     var rect = hero.getBoundingClientRect();
+    if (rect.width === 0) return;   // landing page not visible
     hero.style.width = window.innerWidth + 'px';
     hero.style.marginLeft = (-rect.left) + 'px';
     hero.style.marginRight = 'auto';
+    // Close any gap between the navbar and the hero. On small screens bslib
+    // reserves space above the page for the sidebar toggle, which shows up
+    // as an empty strip; pull the hero up so it starts right under the navbar.
+    var nav = document.querySelector('.navbar');
+    if (nav) {
+      var gap = rect.top - nav.getBoundingClientRect().bottom;
+      if (gap > 0) {
+        var mt = parseFloat(getComputedStyle(hero).marginTop) || 0;
+        hero.style.marginTop = (mt - gap) + 'px';
+      }
+    }
   }
   window.addEventListener('load', fixHeroBleed);
   window.addEventListener('resize', fixHeroBleed);
   $(document).on('shiny:sessioninitialized', fixHeroBleed);
+  // Also when coming back to the Home tab
+  $(document).on('shown.bs.tab', function () { setTimeout(fixHeroBleed, 0); });
 ")),
     
     tags$script(HTML("
@@ -1259,6 +1346,8 @@ body.sidebar-toggle-white .bslib-sidebar-layout .collapse-toggle .bi {
   @media (max-width: 900px) {
     .haro-hero-grid { grid-template-columns: 1fr; }
     .haro-hero-grid h1 { font-size: clamp(1.6rem, 6vw, 2.1rem); }
+    /* Stacked layout: keep the content clear of the scroll arrow at the bottom */
+    .haro-hero { padding-top: 24px; padding-bottom: 88px; }
   }
 ")),
     # Styling of conditional panel
@@ -1451,7 +1540,7 @@ Grouping by Fragile/Conflict-affected Situations (**FCS status**) was made accor
   ## Main Content Pages ------------------------------------------------------
   # Each nav_panel is now a separate page accessible from the top navbar
   ### Landing page ------------------
-  nav_panel(title = "Health & Rights Observatory", icon = icon("info-circle"),
+  nav_panel(title = "Home", value = "landing", icon = icon("house"),
             # nav_panel(title = "About", icon = icon("info-circle"),
             # card(
             #   fill = FALSE,
@@ -1532,92 +1621,92 @@ Grouping by Fragile/Conflict-affected Situations (**FCS status**) was made accor
               style = "margin-bottom: 48px;",
               tags$div(
                 id = "upr_explainer_anchor",
-              layout_column_wrap(  
-                card( class = "card_landpage",
-                      fill = TRUE,
-                      card_header("The Right to Health"),
-                      card_body(
-                        markdown(
-                          "The <a href='https://www.ohchr.org/en/health' target='_blank'>**Right to Health**</a>, as enshrined in <a href='https://www.ohchr.org/en/instruments-mechanisms/instruments/international-covenant-economic-social-and-cultural-rights#article-12' target='_blank'>Article 12 of the International Convenant on Economic, Social and Cultural Rights</a>, is an inclusive human right that extends beyond timely and appropriate health care to encompass the underlying determinants of health. It forms an essential part of States’ obligations under international human rights law and provides a binding normative framework for advancing well-being, equity, and dignity across all sectors of society.  
+                layout_column_wrap(  
+                  card( class = "card_landpage",
+                        fill = TRUE,
+                        card_header("The Right to Health"),
+                        card_body(
+                          markdown(
+                            "The <a href='https://www.ohchr.org/en/health' target='_blank'>**Right to Health**</a>, as enshrined in <a href='https://www.ohchr.org/en/instruments-mechanisms/instruments/international-covenant-economic-social-and-cultural-rights#article-12' target='_blank'>Article 12 of the International Convenant on Economic, Social and Cultural Rights</a>, is an inclusive human right that extends beyond timely and appropriate health care to encompass the underlying determinants of health. It forms an essential part of States’ obligations under international human rights law and provides a binding normative framework for advancing well-being, equity, and dignity across all sectors of society.  
                            
 Under the Right to Health, States have the following obligations:  
 -  **Respect**: refrain from directly or indirectly interfering with the enjoyment of the right to health.  
 -  **Protect**: take effective measures to prevent third parties from undermining or violating the guarantees of the right to health.  
 -  **Fulfill**: adopt appropriate legislative, administrative, budgetary, judicial, promotional, and other measures toward the full realization of the right to health."
-                          # ))
-                        ))),
-                
+                            # ))
+                          ))),
+                  
+                  card(class = "card_landpage",
+                       fill = TRUE,
+                       card_header("The Universal Periodic Review"),
+                       
+                       card_body(
+                         
+                         # 1. The Wrapper: This is a standard div that contains the floating image and text.
+                         div(
+                           style = "overflow: hidden;",
+                           
+                           # 2. The Floated Clickable Image (using R actionLink)
+                           # We put the actionLink here, and use R's tag$div to wrap the image
+                           # and apply the float styles.
+                           tags$div(
+                             class = "image-float-wrapper",
+                             style = "float: left; max-width: 50%; height: auto; margin: 0px 15px 0px 0px;", # Apply float styles here
+                             actionLink(
+                               inputId = "upr_image_expand", # This ID triggers the modal in the server
+                               label = img(
+                                 src = "WHO_UPR2.png",
+                                 style = "height: auto; width: 100%; object-fit: contain; cursor: pointer;"
+                               )
+                             ),
+                             tags$figcaption(
+                               HTML("<small><a href='https://iris.who.int/handle/10665/277114' target='_blank'>Image: WHO</a>
+                                                 More than 90,000 recommendations have been issued during the first three cycles of the UPR.</small>"),
+                               style = "text-align: center; color: #666; font-size: 0.8em; margin-top: 5px;"
+                             )
+                           ),
+                           
+                           # 3. All Text Content (using HTML to ensure it wraps the floated div)
+                           HTML(
+                             "
+          <p>This platform presents data on the Right to Health within the context of the <a href='https://www.ohchr.org/en/hr-bodies/upr/basic-facts' target='_blank'><b>Universal Periodic Review (UPR)</b></a>. This <b>State-led mechanism</b> evaluates each state’s human rights obligations and commitments. The review process is participatory and includes interactive discussions during which any UN Member State may issue recommendations to the State under review, which may then choose to ‘support’ or ‘note’ those recommendations.</p>
+          "
+                           )
+                         )
+                       )
+                  )
+                )
+              ),
+              tags$div(
+                id = "upr_impact_anchor",
                 card(class = "card_landpage",
-                     fill = TRUE,
-                     card_header("The Universal Periodic Review"),
+                     fill = FALSE,
+                     card_header("Do UPR recommendations impact health outcomes? (a preliminary analysis)"),
                      
                      card_body(
                        
                        # 1. The Wrapper: This is a standard div that contains the floating image and text.
                        div(
                          style = "overflow: hidden;",
-
+                         
                          # 2. The Floated Clickable Image (using R actionLink)
-                         # We put the actionLink here, and use R's tag$div to wrap the image
+                         # We put the actionLink here, and use R's tag$div to wrap the image 
                          # and apply the float styles.
                          tags$div(
                            class = "image-float-wrapper",
-                           style = "float: left; max-width: 50%; height: auto; margin: 0px 15px 0px 0px;", # Apply float styles here
+                           style = "float: left; max-width: 40%; height: auto; margin: 5px 5px 5px 5px;", # Apply float styles here
                            actionLink(
-                             inputId = "upr_image_expand", # This ID triggers the modal in the server
+                             inputId = "upr_analysis", # This ID triggers the modal in the server
                              label = img(
-                               src = "WHO_UPR2.png",
+                               src = "full_plot.png",
                                style = "height: auto; width: 100%; object-fit: contain; cursor: pointer;"
                              )
-                           ),
-                           tags$figcaption(
-                             HTML("<small><a href='https://iris.who.int/handle/10665/277114' target='_blank'>Image: WHO</a>
-                                                 More than 90,000 recommendations have been issued during the first three cycles of the UPR.</small>"),
-                             style = "text-align: center; color: #666; font-size: 0.8em; margin-top: 5px;"
                            )
                          ),
-                       
-                       # 3. All Text Content (using HTML to ensure it wraps the floated div)
-                       HTML(
-                         "
-          <p>This platform presents data on the Right to Health within the context of the <a href='https://www.ohchr.org/en/hr-bodies/upr/basic-facts' target='_blank'><b>Universal Periodic Review (UPR)</b></a>. This <b>State-led mechanism</b> evaluates each state’s human rights obligations and commitments. The review process is participatory and includes interactive discussions during which any UN Member State may issue recommendations to the State under review, which may then choose to ‘support’ or ‘note’ those recommendations.</p>
-          "
-                       )
-                     )
-                     )
-                )
-              )
-              ),
-              tags$div(
-                id = "upr_impact_anchor",
-              card(class = "card_landpage",
-                fill = FALSE,
-                card_header("Do UPR recommendations impact health outcomes? (a preliminary analysis)"),
-                
-                card_body(
-                  
-                  # 1. The Wrapper: This is a standard div that contains the floating image and text.
-                  div(
-                    style = "overflow: hidden;",
-                    
-                    # 2. The Floated Clickable Image (using R actionLink)
-                    # We put the actionLink here, and use R's tag$div to wrap the image 
-                    # and apply the float styles.
-                    tags$div(
-                      class = "image-float-wrapper",
-                      style = "float: left; max-width: 40%; height: auto; margin: 5px 5px 5px 5px;", # Apply float styles here
-                      actionLink(
-                        inputId = "upr_analysis", # This ID triggers the modal in the server
-                        label = img(
-                          src = "full_plot.png",
-                          style = "height: auto; width: 100%; object-fit: contain; cursor: pointer;"
-                        )
-                      )
-                    ),
-                    
-                    # 3. All Text Content (using HTML to ensure it wraps the floated div)
-                    HTML(
-                      "
+                         
+                         # 3. All Text Content (using HTML to ensure it wraps the floated div)
+                         HTML(
+                           "
         <p>We investigated the potential relationship between <a href='https://www.ohchr.org/en/hr-bodies/upr/basic-facts' target='_blank'>Universal Periodic Review (UPR)</a> recommendations and health outcomes, using maternal mortality as a key indicator. Specifically, we examined whether supporting UPR recommendations on maternal health from the first three cycles was associated with changes in the maternal mortality ratio (MMR) across countries.</p>
         <p>Our preliminary analysis indicates that countries with a higher proportion of accepted recommendations, as well as higher  number of UPR recommendations related to maternal health, show a significant correlation with reductions in MMR over time.</p>
         <br>
@@ -1637,19 +1726,19 @@ Under the Right to Health, States have the following obligations:
         <p>This preliminary analysis suggests that the UPR process may have impact in contributing towards positive health outcomes as demonstrated by the relationship between the UPR recommendations pertaining to maternal health and reduction of MMR over time.</p>
         <p>It is important to note that these results should be interpreted with caution, as this analysis cannot establish causality. Nevertheless, it signifies a potentially important role of engagement with the UPR process and its associated peer review process in enhancing political support and attention for critical health challenges.</p>
         "
-                    )
-                  )
+                         )
+                       )
+                     )
                 )
-              )
               ),
               markdown("<p>Contact us at info@cehdi.org for more information or to give feedback.</p>")
             )
   ),
-
+  
   ### UPR recommendations ----------------
   nav_menu(title = "UPR recommendations", icon = icon("people-arrows"),
            #### UPR: Regional -----------------------
-           nav_panel(title = "By Region", icon = icon("globe-africa"),
+           nav_panel(title = "By Region", value = "upr_region", icon = icon("globe-africa"),
                      # uiOutput("upr_summary_regional"),
                      layout_column_wrap(
                        col_widths = breakpoints(sm = 12, lg = c(6, 6)),
@@ -1728,7 +1817,7 @@ Under the Right to Health, States have the following obligations:
            ),
            
            #### UPR - SuR2 ----------------------------------------------------------
-           nav_panel(title = "By State", icon = icon("flag"),
+           nav_panel(title = "By State", value = "upr_state", icon = icon("flag"),
                      # uiOutput("upr_summary_SUR"),
                      layout_column_wrap(
                        col_widths = breakpoints(sm = 12, lg = c(6, 6)),
@@ -1808,7 +1897,7 @@ Under the Right to Health, States have the following obligations:
   ),
   
   ### UHC ---------------------
-  nav_panel(title = "Universal Health Coverage", icon = icon("umbrella"),
+  nav_panel(title = "Universal Health Coverage", value = "uhc", icon = icon("umbrella"),
             # markdown("UHC: Universal Health Coverage"),
             layout_column_wrap(
               layout_column_wrap(
@@ -1831,46 +1920,47 @@ Under the Right to Health, States have the following obligations:
   ),
   
   ### Cervical Cancer ------------------------------
-  nav_menu(title = "Cervical Cancer", icon = icon("ribbon"),
-           
-           #### Tab 1: Mortality -----------------------------------
-           nav_panel(
-             title = "Mortality Rate",
-             layout_columns(
-               # col_widths = breakpoints(sm = c(12, 12), md = c(6, 6)),
-               
-               ##### Left: map + trend -------------------------------------------
-               card(full_screen = TRUE,
-                    card_header("Cervical Cancer Mortality Rate"),
-                    markdown("Age-standardized mortality rate per 100,000 women.
+  nav_panel(title = "Cervical cancer", value = "cervical", icon = icon("ribbon"),
+            navset_underline(
+              
+              #### Tab 1: Mortality -----------------------------------
+              nav_panel(
+                title = "Mortality Rate",
+                layout_columns(
+                  # col_widths = breakpoints(sm = c(12, 12), md = c(6, 6)),
+                  
+                  ##### Left: map + trend -------------------------------------------
+                  card(full_screen = TRUE,
+                       card_header("Cervical Cancer Mortality Rate"),
+                       markdown("Age-standardized mortality rate per 100,000 women.
   
   Data: <a href='https://vizhub.healthdata.org/gbd-results/?params=gbd-api-2023-public/f68172d51927f14d97fe06a2caf6cc5b' target='_blank'>GBD (2023)</a>"),
-                    leafletOutput("ccmortality_map_interactive"),
-               ),
-               
-               ##### Right: explanation -------------------------------------------
-               card(full_screen = TRUE,
-                    card_header("Historical Cervical Cancer Mortality Rate"),
-                    markdown(
-                      "The dashed vertical line on the trend chart below, when shown, marks the year the selected country introduced HPV vaccination into its national immunization program."
-                    ),
-                    plotlyOutput("ccmr_trend"),
-               )
-             )
-           ),
-           
-           ##### Tab 2: HPV Vaccination -----------------------------------
-           nav_panel(
-             title = "HPV Vaccination",
-             layout_columns(
-               card(full_screen = TRUE,
-                    card_header("HPV Vaccination Coverage (2025)"),
-                    leafletOutput("hpv_coverage_map_interactive", height = "400px")
-               ),
-               card(fill = FALSE,
-                    card_header(shiny::icon("circle-info")),
-                    markdown(
-                      "**HPV Vaccination Coverage (%)**: Coverage of girls fully vaccinated against HPV by age 15 (final dose of the recommended schedule).
+                       leafletOutput("ccmortality_map_interactive"),
+                  ),
+                  
+                  ##### Right: explanation -------------------------------------------
+                  card(full_screen = TRUE,
+                       card_header("Historical Cervical Cancer Mortality Rate"),
+                       markdown(
+                         "The dashed vertical line on the trend chart below, when shown, marks the year the selected country introduced HPV vaccination into its national immunization program."
+                       ),
+                       plotlyOutput("ccmr_trend"),
+                  )
+                )
+              ),
+              
+              ##### Tab 2: HPV Vaccination -----------------------------------
+              nav_panel(
+                title = "HPV Vaccination",
+                layout_columns(
+                  card(full_screen = TRUE,
+                       card_header("HPV Vaccination Coverage (2025)"),
+                       leafletOutput("hpv_coverage_map_interactive", height = "400px")
+                  ),
+                  card(fill = FALSE,
+                       card_header(shiny::icon("circle-info")),
+                       markdown(
+                         "**HPV Vaccination Coverage (%)**: Coverage of girls fully vaccinated against HPV by age 15 (final dose of the recommended schedule).
 
 As of 2025, 32 countries had not reported a vaccination coverage level and are shown as no data on the map.
 
@@ -1878,38 +1968,38 @@ As of 2025, 32 countries had not reported a vaccination coverage level and are s
 - **At least 1 dose**: girls who received at least one dose of the HPV vaccine by age 15, whether or not they completed the full recommended schedule.
 
 Data: <a href='https://immunizationdata.who.int/global/wiise-detail-page/human-papillomavirus-(hpv)-vaccination-coverage?CODE=Global&GROUP=Countries&ANTIGEN=&YEAR=' target='_blank'>WHO — HPV vaccination coverage</a> and <a href='https://immunizationdata.who.int/global/wiise-detail-page/introduction-of-hpv-(human-papilloma-virus)-vaccine?ISO_3_CODE=&YEAR=' target='_blank'>WHO — HPV vaccine introduction status</a>"
-                    )
-               )
-             )
-           ),
-           
-           #### Tab 3: Cervical Screening -----------------------------------
-           nav_panel(
-             title = "Cervical Cancer Screening",
-             layout_columns(
-               card(full_screen = TRUE,
-                    card_header(
-                      div(class = "d-flex justify-content-between align-items-center flex-wrap gap-2",
-                          span("Cervical Screening Coverage (2019)"),
-                          selectInput(
-                            "screening_period", NULL,
-                            choices = c(
-                              "Lifetime" = "TIMEPERIOD_TIMEPERIOD_EVER_LIFETIME",
-                              "Last 5 years"             = "TIMEPERIOD_TIMEPERIOD_LAST05YEARS",
-                              "Last 3 years"             = "TIMEPERIOD_TIMEPERIOD_LAST03YEARS",
-                              "Last year"                = "TIMEPERIOD_TIMEPERIOD_LAST01YEAR"
-                            ),
-                            selected = "TIMEPERIOD_TIMEPERIOD_LAST05YEARS",
-                            width = "220px"
-                          )
-                      )
-                    ),
-                    leafletOutput("screening_coverage_map_interactive", height = "400px")
-               ),
-               card( fill = FALSE,
-                     card_header(shiny::icon("circle-info")),
-                     markdown(
-                       "**Cervical Cancer Screening Coverage (%)**: Percentage of women aged 30–49 who report being screened for cervical cancer, using any WHO-recognized test : HPV DNA testing, cytology, or visual inspection with acetic acid (VIA). 
+                       )
+                  )
+                )
+              ),
+              
+              #### Tab 3: Cervical Screening -----------------------------------
+              nav_panel(
+                title = "Cervical Cancer Screening",
+                layout_columns(
+                  card(full_screen = TRUE,
+                       card_header(
+                         div(class = "d-flex justify-content-between align-items-center flex-wrap gap-2",
+                             span("Cervical Screening Coverage (2019)"),
+                             selectInput(
+                               "screening_period", NULL,
+                               choices = c(
+                                 "Lifetime" = "TIMEPERIOD_TIMEPERIOD_EVER_LIFETIME",
+                                 "Last 5 years"             = "TIMEPERIOD_TIMEPERIOD_LAST05YEARS",
+                                 "Last 3 years"             = "TIMEPERIOD_TIMEPERIOD_LAST03YEARS",
+                                 "Last year"                = "TIMEPERIOD_TIMEPERIOD_LAST01YEAR"
+                               ),
+                               selected = "TIMEPERIOD_TIMEPERIOD_LAST05YEARS",
+                               width = "220px"
+                             )
+                         )
+                       ),
+                       leafletOutput("screening_coverage_map_interactive", height = "400px")
+                  ),
+                  card( fill = FALSE,
+                        card_header(shiny::icon("circle-info")),
+                        markdown(
+                          "**Cervical Cancer Screening Coverage (%)**: Percentage of women aged 30–49 who report being screened for cervical cancer, using any WHO-recognized test : HPV DNA testing, cytology, or visual inspection with acetic acid (VIA). 
                    
 **Screening period**: The dropdown above the map controls the recall period used to define screening status. *Lifetime* reflects the proportion of women ever screened, while *Last 5 years*, *Last 3 years*, and *Last year* restrict this to screening occurring within the specified period.
 
@@ -1917,15 +2007,17 @@ Data: <a href='https://immunizationdata.who.int/global/wiise-detail-page/human-p
 Note: this indicator captures screening with *any* test type; the 70% target specifically calls for a *high-performance* (HPV DNA) test.
 
 Data: <a href='https://www.who.int/data/gho/info/gho-odata-api' target='_blank'>WHO GHO</a>"
-                     )
-               )
-             )
-           )
+                        )
+                  )
+                )
+              )
+            )
   ),
-  ### Maternal health ------------------------------
-  nav_menu(title = "Maternal health", icon = icon("person-pregnant"),
+  ### Mother & child health ------------------------------
+  nav_menu(title = "Mother & child health", icon = icon("person-breastfeeding"),
+           "Maternal health",
            #### Maternal mortality -----------------------
-           nav_panel(title = "Maternal Mortality", icon = icon("house-medical"),
+           nav_panel(title = "Maternal mortality", value = "mmr", icon = icon("house-medical"),
                      markdown("<strong>Maternal Mortality Ratio (MMR):</strong> Number of maternal deaths per 100,000 live births."),
                      layout_column_wrap(
                        full_screen = TRUE,
@@ -1977,7 +2069,7 @@ Data: <a href='https://www.who.int/data/gho/info/gho-odata-api' target='_blank'>
            ),
            
            #### Skilled birth attendance ------------------------
-           nav_panel(title = "Skilled birth attendance", icon=icon("user-nurse"),
+           nav_panel(title = "Skilled birth attendance", value = "sba", icon=icon("user-nurse"),
                      layout_column_wrap(
                        layout_column_wrap(
                          width=1,
@@ -2011,9 +2103,103 @@ Data: <a href='https://www.who.int/data/gho/info/gho-odata-api' target='_blank'>
                        )
                      )
            ),
+           "----",
+           "Child health",
+           #### Child mortality -----------------------
+           nav_panel(title = "Child mortality", value = "child_mortality", icon = icon("child"),
+                     layout_column_wrap(
+                       layout_column_wrap(
+                         width = 1,
+                         card(
+                           full_screen = TRUE,
+                           card_header("Under-five mortality rate, per 1,000 live births (latest year available)"),
+                           markdown("Probability of dying before age 5 (SDG 3.2.1). Data: <a href='https://www.who.int/data/gho/data/indicators/indicator-details/GHO/under-five-mortality-rate-(probability-of-dying-by-age-5-per-1000-live-births)' target='_blank'>WHO</a>"),
+                           leafletOutput("u5mr_map_interactive")
+                         ),
+                         card(
+                           full_screen = TRUE,
+                           card_header("Trends vs. Neighbors"),
+                           plotOutput("u5mr_plot_neighbors")
+                         )
+                       ),
+                       layout_column_wrap(
+                         width = 1,
+                         card(
+                           full_screen = TRUE,
+                           card_header("Neonatal mortality rate, per 1,000 live births (latest year available)"),
+                           markdown("Deaths in the first 28 days of life (SDG 3.2.2). Data: <a href='https://www.who.int/data/gho/data/indicators/indicator-details/GHO/neonatal-mortality-rate-(per-1000-live-births)' target='_blank'>WHO</a>"),
+                           leafletOutput("nmr_map_interactive")
+                         ),
+                         card(
+                           full_screen = TRUE,
+                           card_header("Trends vs. Neighbors"),
+                           plotOutput("nmr_plot_neighbors")
+                         )
+                       )
+                     )
+           ),
+           #### Immunization -----------------------
+           nav_panel(title = "Immunization", value = "immunization", icon = icon("syringe"),
+                     layout_column_wrap(
+                       full_screen = TRUE,
+                       style = css(grid_template_columns = "1fr 1fr"),
+                       card(
+                         full_screen = TRUE,
+                         card_header("DTP3 coverage among 1-year-olds, official national estimate (%, latest year available)"),
+                         markdown("Third dose of diphtheria-tetanus-pertussis vaccine, as estimated and reported by national authorities. Values above 100% can occur when the target population is underestimated. Data: <a href='https://immunizationdata.who.int/global/wiise-detail-page/diphtheria-tetanus-toxoid-and-pertussis-(dtp)-vaccination-coverage' target='_blank'>WHO Immunization Data portal</a>"),
+                         leafletOutput("dtp3_map_interactive")
+                       ),
+                       card(
+                         full_screen = TRUE,
+                         card_header("Trends vs. Neighbors: official national estimate and WHO/UNICEF estimate"),
+                         plotOutput("dtp3_plot_neighbors")
+                       )
+                     )
+           ),
+           "----",
+           "Reproductive health",
+           #### Family planning ------------------------
+           nav_panel(title = "Family planning", value = "fp", icon = icon("people-group"),
+                     # "Family planning",
+                     layout_column_wrap(
+                       full_screen = TRUE,
+                       style = css(grid_template_columns = "1fr 1fr"),
+                       # card(
+                       #   fill = FALSE,
+                       #   full_screen = TRUE,
+                       #   card_header("Met Need for Family planning (%)"),
+                       #   plotOutput("family_planning")
+                       # )
+                       card(full_screen = TRUE, 
+                            # fill=FALSE,
+                            card_header("Met need for family planning using modern methods (%, latest year available)"),
+                            markdown("Women of reproductive age (aged 15-49 years) who have their need for family planning satisfied with modern methods (%). Data: <a href='https://www.who.int/data/gho/data/indicators/indicator-details/GHO/proportion-of-women-of-reproductive-age-who-have-their-need-for-family-planning-satisfied-with-modern-methods' target='_blank'>WHO</a>"),
+                            leafletOutput("family_planning_map_interactive")),
+                       layout_column_wrap(
+                         width=1,
+                         style = css(grid_template_rows = "1fr 1fr"),
+                         card(
+                           full_screen = TRUE,
+                           card_header("Adolescent birth rate, per 1000 women aged 15-19 (latest year available)"),
+                           markdown("Data: <a href='https://www.who.int/data/gho/data/indicators/indicator-details/GHO/adolescent-birth-rate-(per-1000-women-aged-15-19-years)' target='_blank'>WHO</a>"),
+                           leafletOutput("adolescent_birth_map_interactive")
+                           # card_header("Estimated Unintended Pregnancy Rate (2015-2019)"),
+                           # plotOutput("unintended_pregnancy")
+                         ),
+                         card(
+                           full_screen = TRUE,
+                           card_header("Estimated unintended pregnancy rate, per 1,000 (annual estimate for the period 2015-2019)"),
+                           markdown("Data: <a href='https://www.who.int/data/gho/data/indicators/indicator-details/GHO/SRH_PREGNANCY_UNINTENDED_RATE' target='_blank'>WHO</a>"),
+                           leafletOutput("unintended_pregnancy_map_interactive")
+                           # card_header("Estimated Unintended Pregnancy Rate (2015-2019)"),
+                           # plotOutput("unintended_pregnancy")
+                         )
+                       )
+                     )
+           ),
            
            #### Abortion ------------------------
-           nav_panel(title = "Abortion", icon = icon("prescription-bottle-medical"),
+           nav_panel(title = "Abortion", value = "abortion", icon = icon("prescription-bottle-medical"),
                      layout_column_wrap(
                        card(
                          # fill = FALSE,
@@ -2041,50 +2227,11 @@ Data: <a href='https://www.who.int/data/gho/info/gho-odata-api' target='_blank'>
                          )
                        )
                      )
-           )
-  ),
-  ## Family planning ------------------
-  nav_panel(title = "Family planning", icon = icon("people-group"),
-            # "Family planning",
-            layout_column_wrap(
-              full_screen = TRUE,
-              style = css(grid_template_columns = "1fr 1fr"),
-              # card(
-              #   fill = FALSE,
-              #   full_screen = TRUE,
-              #   card_header("Met Need for Family planning (%)"),
-              #   plotOutput("family_planning")
-              # )
-              card(full_screen = TRUE, 
-                   # fill=FALSE,
-                   card_header("Met need for family planning using modern methods (%, latest year available)"),
-                   markdown("Women of reproductive age (aged 15-49 years) who have their need for family planning satisfied with modern methods (%). Data: <a href='https://www.who.int/data/gho/data/indicators/indicator-details/GHO/proportion-of-women-of-reproductive-age-who-have-their-need-for-family-planning-satisfied-with-modern-methods' target='_blank'>WHO</a>"),
-                   leafletOutput("family_planning_map_interactive")),
-              layout_column_wrap(
-                width=1,
-                style = css(grid_template_rows = "1fr 1fr"),
-                card(
-                  full_screen = TRUE,
-                  card_header("Adolescent birth rate, per 1000 women aged 15-19 (latest year available)"),
-                  markdown("Data: <a href='https://www.who.int/data/gho/data/indicators/indicator-details/GHO/adolescent-birth-rate-(per-1000-women-aged-15-19-years)' target='_blank'>WHO</a>"),
-                  leafletOutput("adolescent_birth_map_interactive")
-                  # card_header("Estimated Unintended Pregnancy Rate (2015-2019)"),
-                  # plotOutput("unintended_pregnancy")
-                ),
-                card(
-                  full_screen = TRUE,
-                  card_header("Estimated unintended pregnancy rate, per 1,000 (annual estimate for the period 2015-2019)"),
-                  markdown("Data: <a href='https://www.who.int/data/gho/data/indicators/indicator-details/GHO/SRH_PREGNANCY_UNINTENDED_RATE' target='_blank'>WHO</a>"),
-                  leafletOutput("unintended_pregnancy_map_interactive")
-                  # card_header("Estimated Unintended Pregnancy Rate (2015-2019)"),
-                  # plotOutput("unintended_pregnancy")
-                )
-              )
-            )
+           ),
   ),
   
   ## Legal framework  ------------------
-  nav_panel(title = "Legal framework", icon = icon("building-columns"),
+  nav_panel(title = "Legal framework", value = "legal", icon = icon("building-columns"),
             # "Family planning",
             layout_column_wrap(
               full_screen = TRUE,
@@ -2163,14 +2310,14 @@ server <- function(input, output, session) {
   # moves to any data page, and closes again if they come back to the hero.
   
   observe({
-    is_landing <- identical(input$main_navbar, "Health & Rights Observatory")
+    is_landing <- identical(input$main_navbar, "landing")
     sidebar_open <- isTRUE(input$main_sidebar)
     cls <- if (is_landing || sidebar_open) "sidebar-toggle-white" else "sidebar-toggle-blue"
     session$sendCustomMessage("toggle-arrow-style", cls)
   }) # color of sidebar toggle arrow
   
   observeEvent(input$main_navbar, {
-    if (input$main_navbar == "By Region") {
+    if (input$main_navbar == "upr_region") {
       bslib::sidebar_toggle("main_sidebar", open = TRUE, session = session)
     } else if (input$main_navbar %in% country_dependent_tabs && !isTruthy(input$selected_SUR)) {
       bslib::sidebar_toggle("main_sidebar", open = TRUE, session = session)
@@ -2267,7 +2414,7 @@ server <- function(input, output, session) {
   observeEvent(input$hero_explore, {
     req(input$hero_country)
     sync_hero_country_to_sidebar(input$hero_country)
-    updateNavbarPage(session, "main_navbar", selected = "By State")
+    updateNavbarPage(session, "main_navbar", selected = "upr_state")
   })
   
   ## About page options ------------------------
@@ -2807,38 +2954,38 @@ server <- function(input, output, session) {
     actionButton("clear_click_SUR", "Clear selection", icon = icon("xmark"),
                  class = "btn-sm btn-outline-secondary")
   })
-
+  
   outputOptions(output, "clear_click_regional_ui", suspendWhenHidden = FALSE)
   outputOptions(output, "clear_click_SUR_ui",      suspendWhenHidden = FALSE)
   #### Table -------------------
-   regional_label <- reactive({
+  regional_label <- reactive({
     if (identical(input$selected_region, "Global")) "Global Region" else input$selected_region
   })
-
+  
   # Health-related tab (reacts to clicks)
   table_regional_data <- reactive({
     upr_table_data(filtered_upr_region(), upr_click(), selection_label = regional_label())
   })
   output$plotly_table_regional <- DT::renderDT(upr_click_table(table_regional_data()))
-
+  
   # All recommendations tab (ignores clicks)
   table_all_regional_data <- reactive({
     upr_table_data(filtered_upr_region(), NULL, selection_label = regional_label(),
                    include_all = TRUE)
   })
   output$table_all_regional <- DT::renderDT(upr_click_table(table_all_regional_data()))
-
+  
   table_SUR_data <- reactive({
     upr_table_data(filtered_upr(), upr_click(), selection_label = input$selected_SUR)
   })
   output$plotly_table_SUR <- DT::renderDT(upr_click_table(table_SUR_data()))
-
+  
   table_all_SUR_data <- reactive({
     upr_table_data(filtered_upr(), NULL, selection_label = input$selected_SUR,
                    include_all = TRUE)
   })
   output$table_all_SUR <- DT::renderDT(upr_click_table(table_all_SUR_data()))
-
+  
   ## UPR: SUR Outputs --------------------------------------------------------
   
   ### Plotly ---------------------
@@ -3039,7 +3186,7 @@ server <- function(input, output, session) {
   ### Data table ---------------------------
   
   
- 
+  
   ##### Region downloads --------------------
   # Same columns and names as the State download, for any set of recommendations.
   # (Does not need a State to be selected, unlike DT_table_object().)
@@ -4075,6 +4222,119 @@ server <- function(input, output, session) {
                      zoom_level = m_zoom(),lock_center = isTruthy(input$selected_SUR),
                      fill_outcome =  "NumericValue")
     
+  })
+  
+  ### child mortality, immunization ---------
+  
+  # Friendly message instead of an error if the data refresh has not been run yet
+  need_object <- function(obj) {
+    validate(need(exists(obj), paste0("Data not available yet (", obj,
+                                      "): run code/external_data_OData.R and restart the app.")))
+  }
+  neighbors_msg <- "Select a country to see trends compared with its nearest neighbors."
+  trend_cols <- function(id) {
+    w <- session$clientData[[paste0("output_", id, "_width")]]
+    if (!is.null(w) && w < 300) 2 else 3
+  }
+  
+  
+  # Under-5 / neonatal mortality: both sexes
+  both_sexes <- function(d) {
+    d <- ungroup(d)
+    if ("Dim1" %in% names(d) && any(d$Dim1 %in% "SEX_BTSX")) d <- filter(d, Dim1 == "SEX_BTSX")
+    d
+  }
+  
+  
+  ### Under-five mortality ------------
+  output$u5mr_map_interactive <- renderLeaflet({
+    need_object("under5_mortality")
+    u5_dat <- latest_by_country_sf(both_sexes(under5_mortality), state_geo_reactive(), input$selected_SUR)
+    pal <- colorNumeric(palette = "RdYlBu", reverse = TRUE, domain = NULL)
+    hover_labels <- sprintf(
+      "<strong>%s</strong><br/>%s in %s",
+      u5_dat$country,
+      ifelse(is.na(u5_dat$NumericValue), "No data", format(round(u5_dat$NumericValue, 1), nsmall = 1)),
+      u5_dat$YEAR
+    ) |> lapply(htmltools::HTML)
+    leaflet_function(data = u5_dat, pal_object = pal, hover_labels = hover_labels,
+                     legend_title = NULL,
+                     coord_selected_SUR = coord_selected_SUR(),
+                     zoom_level = m_zoom(), lock_center = isTruthy(input$selected_SUR),
+                     fill_outcome = "NumericValue")
+  })
+  
+  output$u5mr_plot_neighbors <- renderPlot({
+    validate(need(isTruthy(input$selected_SUR), neighbors_msg))
+    need_object("under5_mortality")
+    neighbors_trend_data(both_sexes(under5_mortality) |> filter(YEAR >= 2000, Dim3=="WEALTHQUINTILE_TOTL"), input$selected_SUR) |>
+      build_neighbors_trend_plot(title = "Trends in under-five mortality, 2000 onwards",
+                                 y_lab = "Deaths per 1,000 live births",
+                                 num_cols = trend_cols("u5mr_plot_neighbors"))
+  })
+  
+  ### Neonatal mortality ------------
+  output$nmr_map_interactive <- renderLeaflet({
+    need_object("neonatal_mortality")
+    nmr_dat <- latest_by_country_sf(both_sexes(neonatal_mortality), state_geo_reactive(), input$selected_SUR)
+    pal <- colorNumeric(palette = "RdYlBu", reverse = TRUE, domain = NULL)
+    hover_labels <- sprintf(
+      "<strong>%s</strong><br/>%s in %s",
+      nmr_dat$country,
+      ifelse(is.na(nmr_dat$NumericValue), "No data", format(round(nmr_dat$NumericValue, 1), nsmall = 1)),
+      nmr_dat$YEAR
+    ) |> lapply(htmltools::HTML)
+    leaflet_function(data = nmr_dat, pal_object = pal, hover_labels = hover_labels,
+                     legend_title = NULL,
+                     coord_selected_SUR = coord_selected_SUR(),
+                     zoom_level = m_zoom(), lock_center = isTruthy(input$selected_SUR),
+                     fill_outcome = "NumericValue")
+  })
+  
+  output$nmr_plot_neighbors <- renderPlot({
+    validate(need(isTruthy(input$selected_SUR), neighbors_msg))
+    need_object("neonatal_mortality")
+    neighbors_trend_data(both_sexes(neonatal_mortality) |> filter(YEAR >= 2000), input$selected_SUR) |>
+      build_neighbors_trend_plot(title = "Trends in neonatal mortality, 2000 onwards",
+                                 y_lab = "Deaths per 1,000 live births",
+                                 num_cols = trend_cols("nmr_plot_neighbors"))
+  })
+  
+  ### DTP3 immunization ------------
+  output$dtp3_map_interactive <- renderLeaflet({
+    need_object("DTP3_official")
+    dtp_dat <- latest_by_country_sf(DTP3_official, state_geo_reactive(), input$selected_SUR)
+    pal <- colorBin(palette = "RdYlBu", domain = NULL,
+                    bins = c(0, 50, 60, 70, 80, 90, 95, 100, Inf), na.color = "grey")
+    hover_labels <- sprintf(
+      "<strong>%s</strong><br/>%s in %s (official national estimate)",
+      dtp_dat$country,
+      ifelse(is.na(dtp_dat$NumericValue), "No data", paste0(round(dtp_dat$NumericValue), "&#37;")),
+      dtp_dat$YEAR
+    ) |> lapply(htmltools::HTML)
+    leaflet_function(data = dtp_dat, pal_object = pal, hover_labels = hover_labels,
+                     legend_title = "%",
+                     coord_selected_SUR = coord_selected_SUR(),
+                     zoom_level = m_zoom(), lock_center = isTruthy(input$selected_SUR),
+                     fill_outcome = "NumericValue")
+  })
+  
+  output$dtp3_plot_neighbors <- renderPlot({
+    validate(need(isTruthy(input$selected_SUR), neighbors_msg))
+    need_object("DTP3_official")
+    dtp_both <- bind_rows(
+      DTP3_official |> ungroup() |> transmute(COUNTRY, YEAR, NumericValue,
+                                              source = "Official national estimate"),
+      DTP3_coverage |> ungroup() |> transmute(COUNTRY, YEAR, NumericValue,
+                                              source = "WHO/UNICEF estimate (WUENIC)")
+    ) |> filter(YEAR >= 2000)
+    neighbors_trend_data(dtp_both, input$selected_SUR) |>
+      build_neighbors_trend_plot(title = "DTP3 coverage, 2000 onwards",
+                                 y_lab = "Coverage (%)",
+                                 num_cols = trend_cols("dtp3_plot_neighbors"),
+                                 series = "source",
+                                 series_colours = c("Official national estimate" = "tomato3",
+                                                    "WHO/UNICEF estimate (WUENIC)" = "grey30"))
   })
   
   ## Constitutions ---------
